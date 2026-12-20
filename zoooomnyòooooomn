@@ -1,0 +1,106 @@
+-- Angular Wide-Rim Cursor Loupe & Arrow-Key Magnifier Mode
+local lens_active = false
+local lens_ns = vim.api.nvim_create_namespace("cursor_wide_rim_lens")
+local loupe_win = nil
+local loupe_buf = nil
+local spacing = 1 -- Angular spacing inside the magnified loupe
+
+-- Define high-contrast shaded rim highlight
+vim.api.nvim_set_hl(0, "CursorRimShade", { bg = "#44475a", fg = "#f8f8f2", bold = true })
+vim.api.nvim_set_hl(0, "LoupeBorder", { fg = "#8be9fd", bg = "#1e1f29" })
+
+local function close_loupe()
+  if loupe_win and vim.api.nvim_win_is_valid(loupe_win) then
+    vim.api.nvim_win_close(loupe_win, true)
+  end
+  loupe_win = nil
+  vim.api.nvim_buf_clear_namespace(0, lens_ns, 0, -1)
+end
+
+local function update_lens()
+  if not lens_active then return end
+  local buf = vim.api.nvim_get_current_buf()
+  local row, col = unpack(vim.api.nvim_win_get_cursor(0))
+  row = row - 1
+
+  vim.api.nvim_buf_clear_namespace(buf, lens_ns, 0, -1)
+  local line = vim.api.nvim_buf_get_lines(buf, row, row + 1, false)[1] or ""
+  if #line == 0 then
+    close_loupe()
+    return
+  end
+
+  -- 1. Wide-Rim Shade around cursor character (col-1 to col+2)
+  local start_col = math.max(0, col - 1)
+  local end_col = math.min(#line, col + 2)
+  vim.api.nvim_buf_set_extmark(buf, lens_ns, row, start_col, {
+    end_col = end_col,
+    hl_group = "CursorRimShade",
+    priority = 200,
+  })
+
+  -- 2. Build delicately proportioned, spaced-out text for the floating loupe
+  local slice = line:sub(math.max(1, col - 5), math.min(#line, col + 7))
+  local pad = string.rep(" ", spacing)
+  local magnified = slice:gsub(".", "%0" .. pad)
+  local cur_char = line:sub(col + 1, col + 1)
+  local info = string.format(" %s  [U+%04X] ", magnified, cur_char ~= "" and string.byte(cur_char) or 0)
+
+  if not loupe_buf or not vim.api.nvim_buf_is_valid(loupe_buf) then
+    loupe_buf = vim.api.nvim_create_buf(false, true)
+  end
+  vim.api.nvim_buf_set_lines(loupe_buf, 0, -1, false, { info })
+
+  local win_opts = {
+    relative = "cursor",
+    row = 1,
+    col = -2,
+    width = math.min(#info, vim.o.columns - 2),
+    height = 1,
+    style = "minimal",
+    border = "single", -- Crisp angular border
+    noautocmd = true,
+  }
+
+  if loupe_win and vim.api.nvim_win_is_valid(loupe_win) then
+    vim.api.nvim_win_set_config(loupe_win, win_opts)
+  else
+    loupe_win = vim.api.nvim_open_win(loupe_buf, false, win_opts)
+    vim.api.nvim_win_set_option(loupe_win, "winhl", "Normal:CursorRimShade,FloatBorder:LoupeBorder")
+  end
+end
+
+-- Toggle Magnifier Mode & Remap Arrow Keys
+vim.keymap.set("n", "<leader>m", function()
+  lens_active = not lens_active
+  if lens_active then
+    -- Switch arrow keys to angular zoom & fine character stepping
+    vim.keymap.set("n", "<Up>", function()
+      spacing = math.min(4, spacing + 1)
+      update_lens()
+    end, { buffer = true, desc = "Widen angular zoom spacing" })
+
+    vim.keymap.set("n", "<Down>", function()
+      spacing = math.max(1, spacing - 1)
+      update_lens()
+    end, { buffer = true, desc = "Narrow angular zoom spacing" })
+
+    vim.keymap.set("n", "<Left>", "h", { buffer = true })
+    vim.keymap.set("n", "<Right>", "l", { buffer = true })
+
+    vim.api.nvim_create_autocmd({ "CursorMoved", "CursorMovedI" }, {
+      group = vim.api.nvim_create_augroup("CursorLensGroup", { clear = true }),
+      callback = update_lens,
+    })
+    update_lens()
+    print("Angular Cursor Lens: ON (Up/Down = Zoom, PgUp/PgDn = Jump)")
+  else
+    pcall(vim.keymap.del, "n", "<Up>", { buffer = true })
+    pcall(vim.keymap.del, "n", "<Down>", { buffer = true })
+    pcall(vim.keymap.del, "n", "<Left>", { buffer = true })
+    pcall(vim.keymap.del, "n", "<Right>", { buffer = true })
+    vim.api.nvim_clear_autocmds({ group = "CursorLensGroup" })
+    close_loupe()
+    print("Angular Cursor Lens: OFF")
+  end
+end, { desc = "Toggle wide-rim cursor lens & arrow zoom" })
